@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import contextlib
+import threading
 from collections.abc import Generator
 from dataclasses import dataclass
 from functools import partial
@@ -29,6 +30,15 @@ from vllm.config import (
 )
 from vllm.config.compilation import CUDAGraphMode
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
+from vllm.multimodal.inputs import (
+    MultiModalBatchedField,
+    MultiModalFeatureSpec,
+    MultiModalFieldElem,
+    MultiModalFlatField,
+    MultiModalKwargsItem,
+    PlaceholderRange,
+)
+from vllm.multimodal.utils import group_and_batch_mm_kwargs
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.core.sched.output import NewRequestData, SchedulerOutput
 from vllm.v1.core.single_type_kv_cache_manager import (
@@ -46,6 +56,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.ec_connector import NO_OP_EC_CONNECTOR
 from vllm.v1.worker.gpu.input_batch import InputBuffers
 from vllm.v1.worker.gpu.mm.encoder_cache import EncoderCache
+from vllm.v1.worker.gpu.mm.pixel_pack import PixelPackWorker
 from vllm.v1.worker.gpu.model_runner import ExecuteModelState, GPUModelRunner
 from vllm.v1.worker.gpu.model_states.default import DefaultModelState
 from vllm.v1.worker.gpu.spec_decode.standalone_ar import speculator as ar_module
@@ -656,6 +667,117 @@ def test_async_copy_to_np_does_not_alias_reused_buffer():
     buffer.fill_(1)
 
     assert snapshot.tolist() == [0, 0, 0, 0]
+
+
+@pytest.fixture
+def pixel_pack_inputs():
+    field = MultiModalFlatField(slices=[slice(None)])
+    items = []
+    features = []
+    for index, rows in enumerate((2, 3, 5)):
+        pixels = torch.full((rows, 4), index, dtype=torch.bfloat16)
+        item = MultiModalKwargsItem(
+            {
+                "pixel_values": MultiModalFieldElem(data=pixels, field=field),
+                "image_grid_thw": MultiModalFieldElem(
+                    data=torch.tensor([1, 1, rows]),
+                    field=MultiModalBatchedField(keep_on_cpu=True),
+                ),
+            }
+        )
+        items.append(item)
+        features.append(
+            MultiModalFeatureSpec(
+                data=item,
+                modality="image",
+                identifier=str(index),
+                mm_position=PlaceholderRange(offset=index, length=1),
+            )
+        )
+    cache = EncoderCache()
+    cache.add_request("req", features)
+    cache.encoder_outputs["1"] = torch.zeros(1, 4)
+    return cache, items
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires pinned host memory")
+def test_pixel_pack_reuses_only_the_scheduled_uncached_images_in_order(
+    pixel_pack_inputs,
+):
+    cache, items = pixel_pack_inputs
+    schedule = {"req": [2, 1, 0]}
+
+    device = torch.device("cuda")
+    worker = PixelPackWorker(device)
+    try:
+        worker.submit(cache, schedule)
+        assert worker.take([items[2]]) is None
+        assert worker.take([items[0], items[2]]) is None
+        batch = [items[2], items[0]]
+        packed_item = worker.take(batch)
+        assert packed_item is not None
+        packed = packed_item["pixel_values"].data
+        assert isinstance(packed, torch.Tensor) and packed.is_cpu and packed.is_pinned()
+        assert worker.take(batch) is None
+
+        worker.submit(cache, schedule)
+        kwargs = [("image", item) for item in batch]
+        [(_, _, expected)] = group_and_batch_mm_kwargs(
+            kwargs, device=device, pin_memory=True
+        )
+        [(modality, count, actual)] = group_and_batch_mm_kwargs(
+            kwargs, device=device, pin_memory=True, get_prepacked=worker.take
+        )
+        assert (modality, count) == ("image", 2)
+        assert worker.take(batch) is None
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        native_pixels = expected["pixel_values"]
+        assert isinstance(native_pixels, torch.Tensor)
+        assert torch.equal(
+            packed.view(torch.uint8),
+            native_pixels.cpu().view(torch.uint8),
+        )
+
+        cache.encoder_outputs["2"] = torch.zeros(1, 4)
+        worker.submit(cache, schedule)
+        assert worker.take([items[0]]) is None
+    finally:
+        worker.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires pinned host memory")
+@pytest.mark.parametrize("fault", ["selection", "worker"])
+def test_pixel_pack_failure_preserves_native_batch(
+    pixel_pack_inputs, monkeypatch, fault
+):
+    cache, items = pixel_pack_inputs
+    kwargs = [("image", items[i]) for i in (2, 0)]
+    device = torch.device("cuda")
+    [(_, _, expected)] = group_and_batch_mm_kwargs(
+        kwargs, device=device, pin_memory=True
+    )
+    owner = threading.get_ident()
+    allocations = []
+    new_empty = torch.Tensor.new_empty
+
+    def allocate(tensor, *args, **options):
+        if options.get("pin_memory"):
+            on_owner = threading.get_ident() == owner
+            allocations.append(on_owner)
+            if not on_owner:
+                raise RuntimeError("injected pinned allocation failure")
+        return new_empty(tensor, *args, **options)
+
+    monkeypatch.setattr(torch.Tensor, "new_empty", allocate)
+    # A missing request in the encoder cache fails candidate selection before submit.
+    req_id = "missing" if fault == "selection" else "req"
+    with contextlib.closing(PixelPackWorker(device)) as worker:
+        worker.submit(cache, {req_id: [2, 1, 0]})
+        [(_, _, actual)] = group_and_batch_mm_kwargs(
+            kwargs, device=device, pin_memory=True, get_prepacked=worker.take
+        )
+    assert allocations == ([True] if fault == "selection" else [False, True])
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(

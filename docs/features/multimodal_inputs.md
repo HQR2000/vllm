@@ -656,6 +656,13 @@ Using UUIDs, you can also skip sending media data entirely if you expect cache h
 
 ## Online Serving
 
+For CUDA vision-language models with multiple images per encoder batch, set
+`VLLM_MM_EARLY_PIXEL_PACK=1` before starting the server to try overlapping
+host-side image packing with earlier work. This option is disabled by default.
+It can use one background thread and hold one extra batch of pinned host memory
+per encoder worker. It applies to compatible flat `pixel_values` on the CPU,
+with local encoder execution. Other inputs use the usual batching path.
+
 Our OpenAI-compatible server accepts multi-modal data via the [Chat Completions API](https://platform.openai.com/docs/api-reference/chat). Media inputs also support optional UUIDs users can provide to uniquely identify each media, which is used to cache the media results across requests.
 
 !!! warning

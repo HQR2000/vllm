@@ -21,6 +21,7 @@ from vllm.multimodal.utils import (
 from vllm.utils.mem_utils import format_gib
 from vllm.utils.torch_utils import PIN_MEMORY, async_tensor_h2d
 from vllm.v1.worker.gpu.mm.encoder_cache import EncoderCache
+from vllm.v1.worker.gpu.mm.pixel_pack import PixelPackWorker
 from vllm.v1.worker.utils import (
     EncoderTimingStats,
     reserve_encoder_cache_residency,
@@ -44,6 +45,7 @@ class EncoderRunner:
         device: torch.device,
         cudagraph_manager: "EncoderCudaGraphManager | None" = None,
         enable_timing: bool = False,
+        early_pixel_pack: bool = False,
     ):
         self.model = model
         self.max_num_tokens = max_num_tokens
@@ -54,6 +56,9 @@ class EncoderRunner:
         self.is_realtime = supports_realtime(model)
         self.cudagraph_manager = cudagraph_manager
         self.enable_timing = enable_timing
+        self.pixel_pack = (
+            PixelPackWorker(device) if early_pixel_pack and PIN_MEMORY else None
+        )
         self.encoder_timing_registry: dict[str, EncoderTimingStats] = {}
         self._timing_lock = threading.Lock()
 
@@ -77,6 +82,8 @@ class EncoderRunner:
             torch.accelerator.synchronize()
 
     def clear(self) -> None:
+        if self.pixel_pack is not None:
+            self.pixel_pack.close()
         if self.cudagraph_manager is not None:
             self.cudagraph_manager.clear()
 
@@ -190,7 +197,10 @@ class EncoderRunner:
         order = sorted(range(len(mm_kwargs)), key=lambda i: mm_kwargs[i][0])
         encoder_outputs: list[torch.Tensor] = []
         for modality, num_items, mm_kwargs_batch in group_and_batch_mm_kwargs(
-            [mm_kwargs[i] for i in order], device=self.device, pin_memory=PIN_MEMORY
+            [mm_kwargs[i] for i in order],
+            device=self.device,
+            pin_memory=PIN_MEMORY,
+            get_prepacked=self.pixel_pack.take if self.pixel_pack is not None else None,
         ):
             cg_manager = self.cudagraph_manager
             cudagraph_output = (

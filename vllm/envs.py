@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     VLLM_ASSETS_CACHE: str = os.path.join(VLLM_CACHE_ROOT, "assets")
     VLLM_ASSETS_CACHE_MODEL_CLEAN: bool = False
     VLLM_IMAGE_FETCH_TIMEOUT: int = 5
+    VLLM_MM_EARLY_PIXEL_PACK: bool = False
     VLLM_VIDEO_FETCH_TIMEOUT: int = 30
     VLLM_AUDIO_FETCH_TIMEOUT: int = 10
     VLLM_MEDIA_CACHE: str = ""
@@ -968,6 +969,10 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # this path $VLLM_ASSETS_CACHE/model_streamer/$model_name
     "VLLM_ASSETS_CACHE_MODEL_CLEAN": lambda: bool(
         int(os.getenv("VLLM_ASSETS_CACHE_MODEL_CLEAN", "0"))
+    ),
+    # Allow the GPU worker to prepare one pinned image batch in the background.
+    "VLLM_MM_EARLY_PIXEL_PACK": lambda: bool(
+        int(os.getenv("VLLM_MM_EARLY_PIXEL_PACK", "0"))
     ),
     # Timeout for fetching images when serving multimodal models
     # Default is 5 seconds

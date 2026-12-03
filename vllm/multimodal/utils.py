@@ -4,7 +4,7 @@
 import bisect
 import mimetypes
 from collections import defaultdict
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import replace
 from itertools import groupby
 from typing import TYPE_CHECKING, Any
@@ -205,16 +205,24 @@ def _can_batch_mm_items(
     return True
 
 
+_GetPrepacked = Callable[[Sequence[MultiModalKwargsItem]], MultiModalKwargsItem | None]
+
+
 def _batch_mm_items(
     items: Sequence[MultiModalKwargsItem],
     *,
     device: torch.types.Device = None,
     pin_memory: bool = False,
+    get_prepacked: _GetPrepacked | None = None,
 ):
     elems = defaultdict[str, list[MultiModalFieldElem]](list)
     for item in items:
         for key, elem in item.items():
             elems[key].append(elem)
+
+    if get_prepacked is not None and (packed := get_prepacked(items)) is not None:
+        for key, elem in packed.items():
+            elems[key] = [elem]
 
     return {
         key: elems[0].field.reduce_data(
@@ -266,6 +274,7 @@ def group_and_batch_mm_items(
     *,
     device: torch.types.Device = None,
     pin_memory: bool = False,
+    get_prepacked: _GetPrepacked | None = None,
 ) -> Generator[tuple[int, BatchedTensorInputs]]:
     """Group consecutive items (possibly from different requests) into batches.
 
@@ -278,6 +287,7 @@ def group_and_batch_mm_items(
         items: List of `MultiModalKwargsItem`.
         device: The device to place the grouped tensors on.
         pin_memory: Whether to pin memory for faster host-to-device transfer.
+        get_prepacked: Optional callback returning fields prepacked for a group.
 
     Yields:
         A tuple `(num_items, grouped_kwargs)`, where:
@@ -296,6 +306,7 @@ def group_and_batch_mm_items(
             items[start_idx:end_idx],
             device=device,
             pin_memory=pin_memory,
+            get_prepacked=get_prepacked,
         )
 
         yield end_idx - start_idx, group_data
@@ -309,6 +320,7 @@ def group_and_batch_mm_kwargs(
     *,
     device: torch.types.Device = None,
     pin_memory: bool = False,
+    get_prepacked: _GetPrepacked | None = None,
 ) -> Generator[tuple[str, int, BatchedTensorInputs], None, None]:
     """Group consecutive items (possibly from different requests) into batches.
 
@@ -324,6 +336,7 @@ def group_and_batch_mm_kwargs(
         mm_kwargs: List of `(modality, item)`.
         device: The device to place the grouped tensors on.
         pin_memory: Whether to pin memory for faster host-to-device transfer.
+        get_prepacked: Optional callback returning fields prepacked for a group.
 
     Yields:
         A tuple `(modality, num_items, grouped_kwargs)`, where:
@@ -339,6 +352,7 @@ def group_and_batch_mm_kwargs(
             items_lst,
             device=device,
             pin_memory=pin_memory,
+            get_prepacked=get_prepacked,
         ):
             yield modality, num_items, mm_kwargs_batch
 

@@ -1884,6 +1884,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 # add_requests initializes RoPE positions from CPU metadata first.
                 for req_id, updates in scheduler_output.encoder_input_updates.items():
                     self.encoder_cache.update_encoder_inputs(req_id, updates)
+                if (packer := self.model_state.encoder_runner.pixel_pack) is not None:
+                    packer.submit(
+                        self.encoder_cache, scheduler_output.scheduled_encoder_inputs
+                    )
             self.block_tables.apply_staged_writes()
             if self.aux_output_connector is not None:
                 # Register this step before the GPU forward.

@@ -6,12 +6,14 @@ from typing import Any, ClassVar, cast
 import torch
 import torch.nn as nn
 
+from vllm import envs
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.model_executor.models.interfaces import (
     SupportsEncoderCudaGraph,
     supports_encoder_cudagraph,
 )
+from vllm.platforms import current_platform
 from vllm.tasks import GenerationTask
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.core.sched.output import NewRequestData
@@ -94,6 +96,12 @@ class ModelState(ABC):
                 dtype=self.dtype,
                 device=self.device,
                 cudagraph_manager=cudagraph_manager,
+                early_pixel_pack=(
+                    envs.VLLM_MM_EARLY_PIXEL_PACK
+                    and current_platform.is_cuda()
+                    and vllm_config.ec_transfer_config is None
+                    and not self.model_config.is_encoder_decoder
+                ),
                 enable_timing=bool(
                     observability_config
                     and observability_config.enable_mm_processor_stats
