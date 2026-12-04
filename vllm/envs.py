@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     VLLM_ASSETS_CACHE: str = os.path.join(VLLM_CACHE_ROOT, "assets")
     VLLM_ASSETS_CACHE_MODEL_CLEAN: bool = False
     VLLM_IMAGE_FETCH_TIMEOUT: int = 5
-    VLLM_MM_EARLY_PIXEL_PACK: bool = False
+    VLLM_MM_EARLY_PIXEL_PACK: bool = True
     VLLM_VIDEO_FETCH_TIMEOUT: int = 30
     VLLM_AUDIO_FETCH_TIMEOUT: int = 10
     VLLM_MEDIA_CACHE: str = ""
@@ -970,9 +970,10 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_ASSETS_CACHE_MODEL_CLEAN": lambda: bool(
         int(os.getenv("VLLM_ASSETS_CACHE_MODEL_CLEAN", "0"))
     ),
-    # Allow the GPU worker to prepare one pinned image batch in the background.
+    # Prepare eligible image batches in a background thread on CUDA (default: 1).
+    # Set to 0 to pack on the encoder thread instead.
     "VLLM_MM_EARLY_PIXEL_PACK": lambda: bool(
-        int(os.getenv("VLLM_MM_EARLY_PIXEL_PACK", "0"))
+        int(os.getenv("VLLM_MM_EARLY_PIXEL_PACK", "1"))
     ),
     # Timeout for fetching images when serving multimodal models
     # Default is 5 seconds

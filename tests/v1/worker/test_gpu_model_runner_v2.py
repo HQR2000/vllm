@@ -39,6 +39,8 @@ from vllm.multimodal.inputs import (
     PlaceholderRange,
 )
 from vllm.multimodal.utils import group_and_batch_mm_kwargs
+from vllm.platforms import current_platform
+from vllm.utils.platform_utils import is_pin_memory_available
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.core.sched.output import NewRequestData, SchedulerOutput
 from vllm.v1.core.single_type_kv_cache_manager import (
@@ -698,6 +700,40 @@ def pixel_pack_inputs():
     cache.add_request("req", features)
     cache.encoder_outputs["1"] = torch.zeros(1, 4)
     return cache, items
+
+
+@pytest.mark.parametrize("setting", [None, "0", "1"])
+def test_pixel_pack_default_and_override(monkeypatch, tmp_path, setting):
+    from transformers import LlavaConfig
+
+    if setting is None:
+        monkeypatch.delenv("VLLM_MM_EARLY_PIXEL_PACK", raising=False)
+    else:
+        monkeypatch.setenv("VLLM_MM_EARLY_PIXEL_PACK", setting)
+    LlavaConfig(architectures=["LlavaForConditionalGeneration"]).save_pretrained(
+        tmp_path
+    )
+    config = VllmConfig(
+        model_config=ModelConfig(
+            model=str(tmp_path), enforce_eager=True, skip_tokenizer_init=True
+        ),
+        scheduler_config=SchedulerConfig(
+            max_model_len=32,
+            is_encoder_decoder=False,
+            max_num_seqs=1,
+            max_num_batched_tokens=32,
+        ),
+    )
+    state = DefaultModelState(
+        config,
+        torch.nn.Module(),
+        EncoderCache(),
+        torch.device(current_platform.device_type),
+    )
+    expected = (
+        setting != "0" and current_platform.is_cuda() and is_pin_memory_available()
+    )
+    assert (state.encoder_runner.pixel_pack is not None) == expected
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires pinned host memory")
