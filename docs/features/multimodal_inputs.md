@@ -654,18 +654,6 @@ Using UUIDs, you can also skip sending media data entirely if you expect cache h
 !!! note
     If both multimodal processor caching and prefix caching are disabled, vLLM skips content hashing and gives each item without a UUID a request-local ID. User-provided `multi_modal_uuids` are still used as given.
 
-## Image tensor packing
-
-On CUDA, Model Runner V2 packs compatible image tensors on a background CPU
-thread by default. This lets packing overlap with other work before the vision
-encoder needs the batch. Set `VLLM_MM_EARLY_PIXEL_PACK=0` before starting vLLM
-to pack on the encoder thread instead.
-
-This applies to decoder-only models with a local vision encoder and pinned host
-memory. A scheduled batch needs at least two images to encode with compatible
-two-dimensional CPU `pixel_values`. Each encoder worker can use one background
-thread and hold one extra batch in pinned host memory.
-
 ## Online Serving
 
 Our OpenAI-compatible server accepts multi-modal data via the [Chat Completions API](https://platform.openai.com/docs/api-reference/chat). Media inputs also support optional UUIDs users can provide to uniquely identify each media, which is used to cache the media results across requests.
@@ -1522,3 +1510,15 @@ Just like with offline inference, you can skip sending media if you expect cache
         },
 
     ```
+
+## Image tensor packing
+
+On CUDA, Model Runner V2 packs compatible image tensors on a background CPU
+thread by default. This lets packing overlap with other work before the vision
+encoder needs the batch. Set `VLLM_MM_EARLY_PIXEL_PACK=0` before starting vLLM
+to pack on the encoder thread instead.
+
+This applies to decoder-only models with a local vision encoder and pinned host
+memory. A scheduled batch needs at least two images to encode with compatible
+two-dimensional CPU `pixel_values`. Each encoder worker can use one background
+thread and hold one extra batch in pinned host memory.
